@@ -225,7 +225,12 @@ def join_batches(targets):
             obj = bpy.context.view_layer.objects.active
             if len(obj.data.polygons) != faces:  # a join can leave meshes out without an error
                 raise RuntimeError("joined %d of %d faces" % (len(obj.data.polygons), faces))
-            obj.data.uv_layers.active_index = 1  # the bake's UVs: Godot's UV2
+            # Blender's bake operator uses the UV layer marked for rendering, not merely the
+            # layer selected in the editor.  glTF imports leave UVMap (Godot UV1) marked as the
+            # render layer, so selecting index 1 alone can silently bake into the material UVs
+            # and produce empty/black lightmaps.  Godot's lightmap unwrap is TEXCOORD_1.
+            obj.data.uv_layers.active_index = 1
+            obj.data.uv_layers[1].active_render = True
             joined.append((obj, names, None))
         except Exception as e:
             out("PAVLAKA_BAKE: ERROR joining %s:\n%s" % (", ".join(names), traceback.format_exc()))

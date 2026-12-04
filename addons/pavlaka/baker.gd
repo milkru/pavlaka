@@ -565,7 +565,18 @@ static func _gather_into(node: Node, lm: Node, export_root: Node3D, node_to_key:
 			for s in mi.mesh.get_surface_count():
 				var m := mi.get_active_material(s)
 				if m != null:
-					copy.set_surface_override_material(s, m)
+					var export_material := m
+					if m is ShaderMaterial:
+						# Godot's glTF exporter can only preserve the name of a custom shader.
+						# glTF then defaults that empty material to fully metallic, whose diffuse
+						# bake is black. Use a neutral diffuse proxy for lighting only; the real
+						# ShaderMaterial remains on the runtime mesh.
+						var fallback := StandardMaterial3D.new()
+						fallback.albedo_color = Color.WHITE
+						fallback.metallic = 0.0
+						fallback.roughness = 1.0
+						export_material = fallback
+					copy.set_surface_override_material(s, export_material)
 					if _collect_emission(m, copy.name, s, work_abs, out_emissive, group, bake_energy) and group != "":
 						_member(members, group, mi)["surfaces"].append([lm.get_path_to(mi), s])
 			export_root.add_child(copy)
