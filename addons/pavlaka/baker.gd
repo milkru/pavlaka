@@ -150,7 +150,7 @@ static func _bake(root: Node3D, lm: LightmapGI, blender_path: String, save_path:
 	# a brand-new output folder needs a full scan (not reimport_files) to import the pages
 	var dir_was_new := not DirAccess.dir_exists_absolute(out_dir)
 	DirAccess.make_dir_recursive_absolute(out_dir)
-	var env := _resolve_environment(root, cfg)
+	var env: Dictionary = await _resolve_environment(root, cfg)
 	var params := {
 		"sizes": size_by_key, # per-mesh square chunk size in px, keyed by unique export name
 		"samples": _samples_for_quality(int(cfg["quality"])),
@@ -488,6 +488,8 @@ static func _resolve_environment(root: Node, cfg: Dictionary) -> Dictionary:
 		1: # SCENE: bake the scene's WorldEnvironment (sky or background)
 			var e := _find_environment(root)
 			if e != null:
+				if e.background_mode == Environment.BG_SKY and e.sky != null:
+					await _draw_sky_once(e.sky)
 				var p := _bake_env_panorama(e)
 				if p != "":
 					# the panorama bakes unrotated, so pass sky_rotation (in Blender's frame) to apply there
@@ -498,6 +500,7 @@ static func _resolve_environment(root: Node, cfg: Dictionary) -> Dictionary:
 		2: # CUSTOM_SKY: bake the given Sky resource
 			var sky: Sky = cfg["environment_custom_sky"]
 			if sky != null:
+				await _draw_sky_once(sky)
 				var p := _bake_sky_resource(sky, float(cfg["environment_custom_energy"]))
 				if p != "":
 					return {"sky_panorama": p, "ambient_color": [0.0, 0.0, 0.0], "ambient_energy": 0.0}
@@ -517,6 +520,26 @@ static func _sky_blender_euler(godot_euler: Vector3) -> Vector3:
 	var s := Basis(Vector3(1, 0, 0), Vector3(0, 0, 1), Vector3(0, -1, 0)) # -90° about X
 	var offset := Basis.from_euler(Vector3(0.0, 0.0, SKY_FORWARD_OFFSET))
 	return (offset * (s * r * s.inverse())).get_euler(EULER_ORDER_XYZ)
+
+
+# Godot fills a sky's radiance, which the panorama bakes below copy, only while a camera renders
+# that sky (SkyRD::update_radiance_buffers). Render it once in a tiny off-screen viewport first,
+# or a sky no camera has shown yet (a LightmapGI's custom sky, or a scene's sky before the scene
+# is drawn) bakes black.
+static func _draw_sky_once(sky: Sky) -> void:
+	var vp := SubViewport.new()
+	vp.size = Vector2i(8, 8)
+	vp.own_world_3d = true
+	vp.render_target_update_mode = SubViewport.UPDATE_ONCE
+	var env := Environment.new()
+	env.background_mode = Environment.BG_SKY
+	env.sky = sky
+	var cam := Camera3D.new()
+	cam.environment = env
+	vp.add_child(cam)
+	(Engine.get_main_loop() as SceneTree).root.add_child(vp)
+	await RenderingServer.frame_post_draw
+	vp.queue_free()
 
 
 static func _bake_env_panorama(env: Environment) -> String:
