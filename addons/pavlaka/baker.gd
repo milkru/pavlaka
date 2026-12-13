@@ -151,6 +151,9 @@ static func _bake(root: Node3D, lm: LightmapGI, blender_path: String, save_path:
 	var dir_was_new := not DirAccess.dir_exists_absolute(out_dir)
 	DirAccess.make_dir_recursive_absolute(out_dir)
 	var env: Dictionary = await _resolve_environment(root, cfg)
+	if env.has("error"):
+		push_error("pavlaka: %s" % env["error"])
+		return ERR_UNAVAILABLE
 	var params := {
 		"sizes": size_by_key, # per-mesh square chunk size in px, keyed by unique export name
 		"samples": _samples_for_quality(int(cfg["quality"])),
@@ -162,6 +165,7 @@ static func _bake(root: Node3D, lm: LightmapGI, blender_path: String, save_path:
 		"lights": lights,
 		"emissive": emissive,
 		"sky_panorama": env["sky_panorama"],
+		"sky_energy": env.get("sky_energy", 1.0),
 		"sky_rotation": env.get("sky_rotation", [0.0, 0.0, 0.0]),
 		"ambient_color": env["ambient_color"],
 		"ambient_energy": env["ambient_energy"],
@@ -481,29 +485,48 @@ static func _member(members: Dictionary, group: String, node: Node) -> Dictionar
 	return members[group]
 
 
-# Resolve the Environment mode into bake params: a sky panorama path or flat ambient color+energy.
+# Resolve the Environment mode into bake params: a sky panorama path (and the energy Blender gives
+# it) or flat ambient color+energy; {"error": ...} when the sky can't be had. A PanoramaSkyMaterial
+# sky is read from its image; any other sky or background is drawn, which a headless editor can't.
 static func _resolve_environment(root: Node, cfg: Dictionary) -> Dictionary:
 	var none := {"sky_panorama": "", "ambient_color": [0.0, 0.0, 0.0], "ambient_energy": 0.0}
 	match int(cfg["environment_mode"]):
 		1: # SCENE: bake the scene's WorldEnvironment (sky or background)
 			var e := _find_environment(root)
 			if e != null:
-				if e.background_mode == Environment.BG_SKY and e.sky != null:
-					await _draw_sky_once(e.sky)
-				var p := _bake_env_panorama(e)
+				var p := ""
+				var energy := 1.0
+				var sky := e.sky if e.background_mode == Environment.BG_SKY else null
+				if sky != null and sky.sky_material is PanoramaSkyMaterial:
+					p = _read_panorama(sky.sky_material)
+					energy = e.background_energy_multiplier * (sky.sky_material as PanoramaSkyMaterial).energy_multiplier
+				elif _headless():
+					return {"error": "the scene's environment is drawn to bake it, and a headless editor draws nothing: use a PanoramaSkyMaterial sky, or bake in an editor with a window"}
+				else:
+					if sky != null:
+						await _draw_sky_once(sky)
+					p = _bake_env_panorama(e)
 				if p != "":
 					# the panorama bakes unrotated, so pass sky_rotation (in Blender's frame) to apply there
 					var rot := _sky_blender_euler(e.sky_rotation)
-					return {"sky_panorama": p, "ambient_color": [0.0, 0.0, 0.0], "ambient_energy": 0.0,
-						"sky_rotation": [rot.x, rot.y, rot.z]}
+					return {"sky_panorama": p, "sky_energy": energy, "ambient_color": [0.0, 0.0, 0.0],
+						"ambient_energy": 0.0, "sky_rotation": [rot.x, rot.y, rot.z]}
 			return none
 		2: # CUSTOM_SKY: bake the given Sky resource
 			var sky: Sky = cfg["environment_custom_sky"]
 			if sky != null:
-				await _draw_sky_once(sky)
-				var p := _bake_sky_resource(sky, float(cfg["environment_custom_energy"]))
+				var p := ""
+				var energy := 1.0
+				if sky.sky_material is PanoramaSkyMaterial:
+					p = _read_panorama(sky.sky_material)
+					energy = float(cfg["environment_custom_energy"]) * (sky.sky_material as PanoramaSkyMaterial).energy_multiplier
+				elif _headless():
+					return {"error": "the custom sky is drawn to bake it, and a headless editor draws nothing: use a PanoramaSkyMaterial sky, or bake in an editor with a window"}
+				else:
+					await _draw_sky_once(sky)
+					p = _bake_sky_resource(sky, float(cfg["environment_custom_energy"]))
 				if p != "":
-					return {"sky_panorama": p, "ambient_color": [0.0, 0.0, 0.0], "ambient_energy": 0.0}
+					return {"sky_panorama": p, "sky_energy": energy, "ambient_color": [0.0, 0.0, 0.0], "ambient_energy": 0.0}
 			return none
 		3: # CUSTOM_COLOR: flat ambient
 			var lin: Color = (cfg["environment_custom_color"] as Color).srgb_to_linear()
@@ -552,11 +575,37 @@ static func _bake_sky_resource(sky: Sky, energy: float) -> String:
 	return _save_panorama(img)
 
 
-static func _save_panorama(img: Image) -> String:
+# A headless editor never draws a frame (nothing to draw with), so a sky can't be drawn there.
+static func _headless() -> bool:
+	return DisplayServer.get_name() == "headless"
+
+
+# A panorama sky's image, read without drawing, at its own size, its energy left to Blender. Laid
+# out as the drawn bake gives it (sky_bake_panorama mirrors a panorama left to right), so both turn
+# the same in Blender. Float images stay linear (EXR); others are sRGB, as the sky's shader reads
+# them (source_color), and go as PNG: Blender makes them linear in float (8-bit linear would crush
+# the dark tones). "" if it has no image.
+static func _read_panorama(material: PanoramaSkyMaterial) -> String:
+	var tex := material.panorama
+	var img := tex.get_image() if tex != null else null
 	if img == null or img.is_empty():
 		return ""
-	var rel := "user://pavlaka_tmp/sky.exr"
-	if img.save_exr(rel) != OK:
+	img = img.duplicate()
+	if img.is_compressed():
+		img.decompress()
+	img.flip_x()
+	if img.get_format() >= Image.FORMAT_RF and img.get_format() <= Image.FORMAT_RGBE9995:
+		img.convert(Image.FORMAT_RGBAF)
+		return _save_panorama(img)
+	img.convert(Image.FORMAT_RGB8)
+	return _save_panorama(img, "png")
+
+
+static func _save_panorama(img: Image, ext := "exr") -> String:
+	if img == null or img.is_empty():
+		return ""
+	var rel := "user://pavlaka_tmp/sky." + ext
+	if (img.save_png(rel) if ext == "png" else img.save_exr(rel)) != OK:
 		push_warning("pavlaka: failed to save sky panorama; using no ambient")
 		return ""
 	return ProjectSettings.globalize_path(rel)

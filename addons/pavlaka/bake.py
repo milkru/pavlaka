@@ -501,7 +501,7 @@ def main():
         env_tex = wnt.nodes.new("ShaderNodeTexEnvironment")
         env_tex.image = bpy.data.images.load(sky)
         wnt.links.new(env_tex.outputs["Color"], bg.inputs[0])
-        bg.inputs[1].default_value = 1.0
+        bg.inputs[1].default_value = float(PARAMS.get("sky_energy", 1.0))  # a drawn panorama has it already
         # apply sky rotation (panorama is baked unrotated) via TexCoord -> Mapping -> env texture
         sky_rot = PARAMS.get("sky_rotation", [0.0, 0.0, 0.0])
         if any(sky_rot):

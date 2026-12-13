@@ -7,8 +7,8 @@ extends EditorPlugin
 ##
 ## Bakes can also start without the button: [method bake_scene] from an editor script, the
 ## command line (`godot --editor --path <project> -- --pavlaka-bake res://scene.tscn`: bakes,
-## saves, prints one JSON line, quits), or, when the godot-ai plugin is installed, its MCP tools
-## "pavlaka_bake" and "pavlaka_bake_status".
+## saves, prints one JSON line, quits; `--headless` too, with a PanoramaSkyMaterial sky), or,
+## when the godot-ai plugin is installed, its MCP tools "pavlaka_bake" and "pavlaka_bake_status".
 
 const SETTING_BLENDER := "pavlaka/blender_path"
 ## Names the Blender executable without storing its path in the project (portable setups, CI).
