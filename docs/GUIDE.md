@@ -72,6 +72,10 @@ This lets the bake continue instead of failing the whole scene.
 
 An emissive surface bakes the light its material's Emission Energy gives. To cast more (or less) light while it still looks the same, give its `MeshInstance3D` the metadata `lightmap_emission_energy`: the energy its emissive surfaces bake at. The material's own energy still draws it.
 
+## Glass
+
+Glass that catches no light of its own but tints the light through it (a window with its own shader, say) can still take part in the bake. Give its `MeshInstance3D` the metadata `lightmap_transmission`: a `Color`, the share of light a pass through keeps. `lightmap_ior` (optional) is its index of refraction, for the light its two faces reflect (1.5 if left out). Its GI mode and UV2 don't matter: it gets no lightmap. Light passes it in a straight line, as Godot's own lightmapper lets light through transparent surfaces; it is not bent and casts no caustics.
+
 ## Light groups
 
 Light that changes while the game runs (a flickering flame, a light switched on) can still be baked. Put its lights and emissive meshes in a **light group**: give the node the metadata `light_group` with the group's name (a `Light3D` for its light, a `MeshInstance3D` for the light its emissive surfaces give).

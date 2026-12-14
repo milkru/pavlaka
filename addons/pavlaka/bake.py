@@ -3,7 +3,7 @@
   blender --background --python bake.py -- <glb> <out_dir> <params.json>
 
 Imports the glb, finds every lightmap target (mesh with >=2 UV layers, i.e. it carries a
-Godot UV2), and bakes irradiance (Diffuse, Direct+Indirect, Color OFF) into each target's
+Godot UV2, that isn't glass: apply_glass), and bakes irradiance (Diffuse, Direct+Indirect, Color OFF) into each target's
 UV2. Each mesh becomes its own denoised linear EXR, sized to the per-mesh chunk size Godot
 computed from world-space surface area (params "sizes"). Godot composites those into one
 packed atlas.
@@ -62,6 +62,8 @@ LIGHTS = {l["name"]: l for l in PARAMS.get("lights", [])}
 EMISSIVE = {}
 for _em in PARAMS.get("emissive", []):
     EMISSIVE.setdefault(_em["object"], {})[int(_em["surface"])] = _em
+# glass that lets light through (apply_glass): object key -> {"object", "transmission", "ior"}
+GLASS = {g["object"]: g for g in PARAMS.get("glass", [])}
 # light group names; a light or emissive surface with group "" is in the main bake
 GROUPS = list(PARAMS.get("groups", []))
 TILE = int(PARAMS.get("group_tile", 16))
@@ -480,6 +482,30 @@ def apply_emission(obj):
     return sockets
 
 
+def apply_glass(obj):
+    """Rebuild a glass mesh (GLASS) as glass, as Godot's lightmapper sees transparent surfaces: it
+    catches no light, and lets light through in a straight line, tinted by its transmission and by
+    the light reflected at its two faces (Fresnel, head on). A ray crosses two faces, so each face
+    takes the square root of the transmission."""
+    g = GLASS[obj.name]
+    if obj.data.users > 1:  # its own mesh, so its materials are its own
+        obj.data = obj.data.copy()
+    ior = float(g["ior"])
+    keep = 1.0 - ((ior - 1.0) / (ior + 1.0)) ** 2  # light a face lets through, head on
+    t = [math.sqrt(max(c, 0.0)) * keep for c in g["transmission"]]
+    m = bpy.data.materials.new(obj.name)
+    m.use_nodes = True
+    nt = m.node_tree
+    nt.nodes.clear()
+    bsdf = nt.nodes.new("ShaderNodeBsdfTransparent")
+    bsdf.inputs["Color"].default_value = (t[0], t[1], t[2], 1.0)
+    nt.links.new(bsdf.outputs[0], nt.nodes.new("ShaderNodeOutputMaterial").inputs["Surface"])
+    if not obj.data.materials:
+        obj.data.materials.append(m)
+    for i in range(len(obj.data.materials)):
+        obj.data.materials[i] = m
+
+
 def main():
     out("PAVLAKA_BAKE: Blender %s, glb=%s" % (".".join(map(str, bpy.app.version)), glb))
     bpy.ops.wm.read_factory_settings(use_empty=True)
@@ -520,8 +546,15 @@ def main():
         if obj.type == 'LIGHT' and obj.name in LIGHTS:
             set_light(obj, LIGHTS[obj.name])
 
+    glass = [o for o in bpy.data.objects if o.type == 'MESH' and o.name in GLASS]
+    for obj in glass:
+        apply_glass(obj)
+    out("PAVLAKA_BAKE: %d glass mesh(es)" % len(glass))
+    missing = sorted(set(GLASS) - {o.name for o in glass})
+    if missing:
+        out("PAVLAKA_BAKE: ERROR: glass not found in the scene: %s" % ", ".join(missing))
     targets = [o for o in bpy.data.objects
-               if o.type == 'MESH' and len(o.data.uv_layers) >= 2]
+               if o.type == 'MESH' and len(o.data.uv_layers) >= 2 and o.name not in GLASS]
     targets.sort(key=lambda o: o.name)  # stable slice order
     out("PAVLAKA_BAKE: %d lightmap target(s)" % len(targets))
     for o in targets:

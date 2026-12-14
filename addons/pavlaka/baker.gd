@@ -123,7 +123,9 @@ static func _bake(root: Node3D, lm: LightmapGI, blender_path: String, save_path:
 	var emissive: Array = []
 	# light groups: name -> {lights: [path from lm], surfaces: [[path from lm, surface]]}
 	var members := {}
-	var export_root := _build_export_scene(root, lm, targets, work_abs, lights, emissive, members)
+	# glass that lets light through (metadata "lightmap_transmission"), rebuilt in Blender as glass
+	var glass: Array = []
+	var export_root := _build_export_scene(root, lm, targets, work_abs, lights, emissive, members, glass)
 	var group_names := PackedStringArray(members.keys())
 	group_names.sort()
 	var thresholds: Array = []
@@ -164,6 +166,7 @@ static func _bake(root: Node3D, lm: LightmapGI, blender_path: String, save_path:
 		"denoise": cfg["denoise"],
 		"lights": lights,
 		"emissive": emissive,
+		"glass": glass,
 		"sky_panorama": env["sky_panorama"],
 		"sky_energy": env.get("sky_energy", 1.0),
 		"sky_rotation": env.get("sky_rotation", [0.0, 0.0, 0.0]),
@@ -450,7 +453,7 @@ static func _cleanup_stale_pages(out_dir: String, base_name: String, n_pages: in
 static func _collect(node: Node, lm: LightmapGI, out: Array[Target]) -> void:
 	if node is MeshInstance3D:
 		var mi := node as MeshInstance3D
-		if _bakes(mi):
+		if _bakes(mi) and not mi.has_meta("lightmap_transmission"):  # glass gets no lightmap
 			var t := Target.new()
 			t.node = mi
 			t.path = lm.get_path_to(mi)
@@ -464,15 +467,16 @@ static func _collect(node: Node, lm: LightmapGI, out: Array[Target]) -> void:
 # Build a flat world-space export scene of the meshes that bake (_bakes) + static lights. Each
 # mesh copy is named by a unique key so results map back despite name collisions.
 # `out_lights` gets each light's {name (key), energy, color}; `out_emissive` gets each
-# emissive surface's {object, surface, color, energy, op, texture} (texture saved into work_abs).
+# emissive surface's {object, surface, color, energy, op, texture} (texture saved into work_abs);
+# `out_glass` each glass mesh's {object, transmission, ior} (_export_glass).
 static func _build_export_scene(root: Node, lm: Node, targets: Array[Target], work_abs: String,
-		out_lights: Array, out_emissive: Array, members: Dictionary) -> Node3D:
+		out_lights: Array, out_emissive: Array, members: Dictionary, out_glass: Array) -> Node3D:
 	var node_to_key := {}
 	for t in targets:
 		node_to_key[t.node] = t.key
 	var export_root := Node3D.new()
 	export_root.name = root.name
-	_gather_into(root, lm, export_root, node_to_key, work_abs, out_lights, out_emissive, members)
+	_gather_into(root, lm, export_root, node_to_key, work_abs, out_lights, out_emissive, members, out_glass)
 	return export_root
 
 
@@ -622,9 +626,11 @@ static func _find_environment(node: Node) -> Environment:
 
 
 static func _gather_into(node: Node, lm: Node, export_root: Node3D, node_to_key: Dictionary, work_abs: String,
-		out_lights: Array, out_emissive: Array, members: Dictionary) -> void:
+		out_lights: Array, out_emissive: Array, members: Dictionary, out_glass: Array) -> void:
 	for c in node.get_children():
-		if c is MeshInstance3D and _bakes(c as MeshInstance3D):
+		if c is MeshInstance3D and (c as MeshInstance3D).is_visible_in_tree() and c.has_meta("lightmap_transmission"):
+			_export_glass(c as MeshInstance3D, export_root, out_glass)
+		elif c is MeshInstance3D and _bakes(c as MeshInstance3D):
 			var mi := c as MeshInstance3D
 			var copy := MeshInstance3D.new()
 			copy.name = node_to_key[mi] # its unique key, so glTF never renames it
@@ -665,7 +671,23 @@ static func _gather_into(node: Node, lm: Node, export_root: Node3D, node_to_key:
 			elif src is DirectionalLight3D:
 				info["angular_distance"] = src.light_angular_distance
 			out_lights.append(info)
-		_gather_into(c, lm, export_root, node_to_key, work_abs, out_lights, out_emissive, members)
+		_gather_into(c, lm, export_root, node_to_key, work_abs, out_lights, out_emissive, members, out_glass)
+
+
+# A glass mesh (metadata "lightmap_transmission") into the export scene: bake.py rebuilds it as
+# glass that catches no light of its own and lets light through, tinted (apply_glass). Its metadata:
+# "lightmap_transmission" (Color, linear: the light a pass through keeps) and "lightmap_ior" (its
+# index of refraction, 1.5 by default).
+static func _export_glass(mi: MeshInstance3D, export_root: Node3D, out: Array) -> void:
+	var key := "glass%d" % out.size()
+	var copy := MeshInstance3D.new()
+	copy.name = key
+	copy.mesh = mi.mesh
+	copy.transform = mi.global_transform
+	var t: Color = mi.get_meta("lightmap_transmission")
+	out.append({"object": key, "transmission": [t.r, t.g, t.b], "ior": float(mi.get_meta("lightmap_ior", 1.5))})
+	export_root.add_child(copy)
+	copy.owner = export_root
 
 
 # Record an emissive surface so bake.py can rebuild it in Blender. The glb round-trip keeps the
